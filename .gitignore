@@ -1,0 +1,11 @@
+# Build artifacts (intermediate files)
+build/
+
+# Environment and cache
+.claude
+.venv
+.env
+.mypy_cache
+.DS_Store
+__pycache__
+*.pyc
