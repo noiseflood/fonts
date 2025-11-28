@@ -47,8 +47,10 @@ for png in glyphs/$FONT_NAME/*.png; do
         echo '<?xml version="1.0" standalone="no"?><svg version="1.1" xmlns="http://www.w3.org/2000/svg"></svg>' > "build/svg_$FONT_NAME/$filename.svg"
         echo " (space)"
     else
-        # Convert PNG to PBM then to SVG (without negate to keep proper orientation)
-        magick "$png" -alpha remove -threshold 50% -type bilevel "build/svg_$FONT_NAME/$filename.pbm" 2>/dev/null
+        # Convert PNG to PBM then to SVG
+        # -trim removes whitespace around the glyph for proper positioning
+        # -bordercolor white -border 1 adds minimal border to prevent edge clipping
+        magick "$png" -alpha remove -threshold 50% -trim -bordercolor white -border 1 -type bilevel "build/svg_$FONT_NAME/$filename.pbm" 2>/dev/null
         potrace -s "build/svg_$FONT_NAME/$filename.pbm" -o "build/svg_$FONT_NAME/$filename.svg" 2>/dev/null
         rm -f "build/svg_$FONT_NAME/$filename.pbm"
         echo " ✓"
@@ -61,6 +63,7 @@ echo "Step 2: Generating font with FontForge..."
 # Step 2: Create FontForge script and run it
 fontforge -lang=py -c "
 import fontforge
+import psMat
 import sys
 import os
 from pathlib import Path
@@ -83,6 +86,10 @@ svg_dir = Path('build/svg_$FONT_NAME')
 svg_files = sorted(svg_dir.glob('*.svg'))
 print(f'Found {len(svg_files)} SVG files', file=sys.stderr)
 
+GLYPH_WIDTH = 600  # Monospace width
+GLYPH_HEIGHT = 800  # Target height (ascent)
+BASELINE_OFFSET = 0  # Y offset from baseline
+
 success_count = 0
 for svg_path in svg_files:
     filename = svg_path.stem
@@ -96,10 +103,44 @@ for svg_path in svg_files:
             glyph.importOutlines(str(svg_path))
             glyph.removeOverlap()
             glyph.correctDirection()
+
+            # Get the bounding box of the imported glyph
+            bbox = glyph.boundingBox()  # Returns (xmin, ymin, xmax, ymax)
+            if bbox[2] > bbox[0]:  # If glyph has content
+                glyph_w = bbox[2] - bbox[0]
+                glyph_h = bbox[3] - bbox[1]
+
+                # Scale to fit within target height while maintaining aspect ratio
+                if glyph_h > 0:
+                    scale = GLYPH_HEIGHT / glyph_h
+                    # Cap the scale so glyphs don't get too wide
+                    if glyph_w * scale > GLYPH_WIDTH * 0.9:
+                        scale = (GLYPH_WIDTH * 0.9) / glyph_w
+
+                    # Apply scaling from origin
+                    transform = psMat.scale(scale)
+                    glyph.transform(transform)
+
+                    # Get new bounding box after scaling
+                    bbox = glyph.boundingBox()
+                    glyph_w = bbox[2] - bbox[0]
+                    glyph_h = bbox[3] - bbox[1]
+
+                # Calculate centering: move glyph so it's centered in GLYPH_WIDTH
+                # and positioned correctly on the baseline
+                target_left = (GLYPH_WIDTH - glyph_w) / 2
+                target_bottom = BASELINE_OFFSET
+
+                move_x = target_left - bbox[0]
+                move_y = target_bottom - bbox[1]
+
+                transform = psMat.translate(move_x, move_y)
+                glyph.transform(transform)
+
             glyph.canonicalContours()
             glyph.canonicalStart()
 
-        glyph.width = 600  # Monospace width
+        glyph.width = GLYPH_WIDTH  # Monospace width
         success_count += 1
 
     except Exception as e:
@@ -126,9 +167,9 @@ print('Font generation complete!', file=sys.stderr)
 
 echo
 echo "Step 3: Checking output..."
-if [ -f "output/$FONT_NAME/$FONT_TITLE.ttf" ]; then
+if ls output/$FONT_NAME/*.ttf 1> /dev/null 2>&1; then
     echo "✅ Success! Font files generated in output/$FONT_NAME/:"
-    ls -lh output/$FONT_NAME/$FONT_TITLE.*
+    ls -lh output/$FONT_NAME/*
 else
     echo "❌ Error: Font files were not generated"
     exit 1
